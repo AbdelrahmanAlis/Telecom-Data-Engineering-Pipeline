@@ -1,0 +1,156 @@
+version: 2
+
+models:
+  # ── dim_cell ───────────────────────────────────────────────────────────
+  - name: dim_cell
+    description: >
+      SCD Type 2 dimension for monitored cells.  One row per version of a
+      cell's tracked attributes (vendor, software_version, bandwidth_mhz,
+      region).  Static attributes (operator_code, lat, lon,
+      location_confidence) come from the OpenCelliD reference.
+      valid_to is EXCLUSIVE (equals the next version's valid_from); NULL
+      means the version is still current.
+    columns:
+      - name: cell_sk
+        description: "Surrogate key: md5(cell_key || valid_from)."
+        tests:
+          - unique
+          - not_null
+      - name: cell_key
+        description: "Natural key: mcc-net-area-cell."
+        tests:
+          - not_null
+      - name: vendor
+        description: "Equipment vendor (e.g. Nokia, Ericsson)."
+      - name: software_version
+        description: "RAN software version."
+      - name: bandwidth_mhz
+        description: "Channel bandwidth in MHz."
+      - name: region
+        description: "Derived region: cairo, alexandria, or other."
+      - name: operator_code
+        description: "Mobile Network Code from OpenCelliD."
+      - name: lat
+        description: "Latitude from OpenCelliD."
+      - name: lon
+        description: "Longitude from OpenCelliD."
+      - name: location_confidence
+        description: "low / medium / high based on OpenCelliD sample count."
+      - name: valid_from
+        description: "Date from which this version is effective (inclusive)."
+        tests:
+          - not_null
+      - name: valid_to
+        description: "Date until which this version is effective (exclusive). NULL = current."
+      - name: is_current
+        description: "True if this is the latest version for the cell."
+        tests:
+          - not_null
+
+  # ── expected_cell_hours ────────────────────────────────────────────────
+  - name: expected_cell_hours
+    description: >
+      Cartesian product of every monitored cell × every hour from its
+      first inventory date through the last hour in the data period.
+      Used to find missing/silent cell-hours.
+    columns:
+      - name: cell_key
+        description: "Natural key of the cell."
+        tests:
+          - not_null
+      - name: ts_hour
+        description: "Hour timestamp."
+        tests:
+          - not_null
+
+  # ── fact_cell_hour ─────────────────────────────────────────────────────
+  - name: fact_cell_hour
+    description: >
+      Incremental fact table: one row per cell per hour with raw counters
+      and computed KPIs.  Watermark on ingested_at so late-arriving data
+      is captured.  Point-in-time join to dim_cell stores cell_sk.
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns:
+            - cell_key
+            - ts_hour
+    columns:
+      - name: cell_sk
+        description: "FK to dim_cell, resolved via point-in-time join."
+        tests:
+          - relationships:
+              to: ref('dim_cell')
+              field: cell_sk
+      - name: cell_key
+        description: "Natural key of the cell."
+        tests:
+          - not_null
+      - name: ts_hour
+        description: "Hour timestamp."
+        tests:
+          - not_null
+      - name: erab_setup_attempts
+        description: "Number of E-RAB setup attempts in this hour."
+      - name: erab_setup_success
+        description: "Number of successful E-RAB setups."
+      - name: erab_releases_total
+        description: "Total E-RAB releases."
+      - name: erab_abnormal_releases
+        description: "Abnormal (dropped) E-RAB releases."
+      - name: dl_volume_mb
+        description: "Downlink data volume in megabytes."
+      - name: ul_volume_mb
+        description: "Uplink data volume in megabytes."
+      - name: prb_dl_used
+        description: "Physical Resource Blocks used (downlink)."
+      - name: prb_dl_available
+        description: "Physical Resource Blocks available (downlink)."
+      - name: active_users_avg
+        description: "Average number of active users."
+      - name: erab_setup_sr
+        description: "E-RAB Setup Success Rate = success / attempts."
+        tests:
+          - dbt_utils.accepted_range:
+              min_value: 0
+              max_value: 1
+              inclusive: true
+      - name: erab_drop_rate
+        description: "E-RAB Drop Rate = abnormal / releases_total."
+        tests:
+          - dbt_utils.accepted_range:
+              min_value: 0
+              max_value: 1
+              inclusive: true
+      - name: prb_util_dl
+        description: "PRB Utilization DL = prb_dl_used / prb_dl_available."
+        tests:
+          - dbt_utils.accepted_range:
+              min_value: 0
+              max_value: 1
+              inclusive: true
+      - name: avg_dl_mbps
+        description: "Average downlink throughput in Mbps."
+      - name: degraded_hour
+        description: >
+          True if the cell's drop rate exceeds the threshold AND the
+          release volume meets the minimum.
+        tests:
+          - not_null
+      - name: ingested_at
+        description: "Timestamp when the source row was ingested into bronze."
+
+  # ── missing_cell_hours ─────────────────────────────────────────────────
+  - name: missing_cell_hours
+    description: >
+      View: expected cell-hours that have no matching row in
+      fact_cell_hour.  Each row is a gap — the cell was silent or
+      the file is missing.
+    columns:
+      - name: cell_key
+        description: "Natural key of the cell with missing data."
+        tests:
+          - not_null
+      - name: ts_hour
+        description: "The hour that is missing."
+        tests:
+          - not_null

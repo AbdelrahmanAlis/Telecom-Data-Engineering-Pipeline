@@ -1,0 +1,29 @@
+name: "network_kpi"
+version: "1.0.0"
+config-version: 2
+
+profile: "network_kpi"
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+snapshot-paths: ["snapshots"]
+
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  network_kpi:
+    staging:
+      +schema: silver
+      +materialized: table
+    gold:
+      +schema: gold
+      +materialized: table
+
+seeds:
+  network_kpi:
+    +schema: silver

@@ -1,0 +1,193 @@
+# Network KPI Pipeline - local stack
+#
+# Starts by default:  warehouse, airflow-db, airflow-init, airflow-apiserver,
+#                     airflow-scheduler, airflow-dag-processor
+# On demand (profiles): tools (run python / pytest / dbt), dashboard (Phase 7)
+#
+# LOCAL DEVELOPMENT ONLY: no Airflow login, ports bound to 127.0.0.1.
+
+name: network-kpi
+
+x-warehouse-env: &warehouse-env
+  WAREHOUSE_HOST: warehouse
+  WAREHOUSE_PORT: "5432"            # port INSIDE the docker network
+  WAREHOUSE_DB: ${WAREHOUSE_DB:-network_kpi}
+  WAREHOUSE_USER: ${WAREHOUSE_USER:-kpi}
+
+
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: docker/airflow/Dockerfile
+  image: network-kpi-airflow:local
+  environment:
+    <<: *warehouse-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:?set AIRFLOW_FERNET_KEY in .env}
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:?set AIRFLOW_JWT_SECRET in .env}
+    AIRFLOW__API__SECRET_KEY: ${AIRFLOW_API_SECRET_KEY:?set AIRFLOW_API_SECRET_KEY in .env}
+    # no login screen (local dev only)
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow@airflow-db:5432/airflow
+    # connection the DAGs can use as conn_id="warehouse"
+    AIRFLOW_CONN_WAREHOUSE: postgresql://${WAREHOUSE_USER:-kpi}@warehouse:5432/${WAREHOUSE_DB:-network_kpi}
+    # our own code + dbt
+    PYTHONPATH: /opt/airflow/src
+    DATA_DIR: /opt/airflow/data
+    DBT_PROFILES_DIR: /opt/airflow/dbt
+    DBT_TARGET_PATH: /tmp/dbt_target
+    DBT_LOG_PATH: /tmp/dbt_logs
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags
+    - ./src:/opt/airflow/src
+    - ./dbt:/opt/airflow/dbt
+    - ./data:/opt/airflow/data
+    - airflow_logs:/opt/airflow/logs
+  depends_on:
+    airflow-db:
+      condition: service_healthy
+    warehouse:
+      condition: service_healthy
+
+services:
+  # ---------------------------------------------------------------
+  # Data warehouse: bronze / silver / gold / ops live here
+  # ---------------------------------------------------------------
+  warehouse:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: ${WAREHOUSE_DB:-network_kpi}
+      POSTGRES_USER: ${WAREHOUSE_USER:-kpi}
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "127.0.0.1:${WAREHOUSE_HOST_PORT:-5433}:5432"
+    volumes:
+      - warehouse_data:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------
+  # Airflow metadata DB (separate from the warehouse on purpose)
+  # ---------------------------------------------------------------
+  airflow-db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: airflow
+      POSTGRES_USER: airflow
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - airflow_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow", "-d", "airflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------
+  # Airflow (3.x, LocalExecutor)
+  # ---------------------------------------------------------------
+  airflow-init:
+    <<: *airflow-common
+    command: ["airflow", "db", "migrate"]
+    restart: "no"
+
+  airflow-apiserver:
+    <<: *airflow-common
+    command: ["airflow", "api-server"]
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:-8080}:8080"
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+      warehouse:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/version"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+    restart: unless-stopped
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: ["airflow", "scheduler"]
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+      warehouse:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: ["airflow", "dag-processor"]
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+      warehouse:
+        condition: service_healthy
+      airflow-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------
+  # tools: one-off commands without installing anything on your machine
+  #   docker compose run --rm tools python src/generate_data.py ...
+  #   docker compose run --rm tools pytest
+  #   docker compose run --rm tools dbt build --project-dir dbt
+  # ---------------------------------------------------------------
+  tools:
+    build:
+      context: .
+      dockerfile: docker/tools/Dockerfile
+    image: network-kpi-tools:local
+    profiles: ["tools"]
+    working_dir: /app
+    environment:
+      <<: *warehouse-env
+      PYTHONPATH: /app/src
+      DATA_DIR: /app/data
+      DBT_PROFILES_DIR: /app/dbt
+      DBT_TARGET_PATH: /tmp/dbt_target
+      DBT_LOG_PATH: /tmp/dbt_logs
+    volumes:
+      - .:/app
+    depends_on:
+      warehouse:
+        condition: service_healthy
+    command: ["python", "--version"]
+
+  # ---------------------------------------------------------------
+  # dashboard (Phase 7): needs dashboard/Dockerfile + app first
+  #   docker compose --profile dashboard up -d dashboard
+  # ---------------------------------------------------------------
+  dashboard:
+    build:
+      context: ./dashboard
+    image: network-kpi-dashboard:local
+    profiles: ["dashboard"]
+    environment:
+      <<: *warehouse-env
+    ports:
+      - "127.0.0.1:8501:8501"
+    depends_on:
+      warehouse:
+        condition: service_healthy
+
+volumes:
+  warehouse_data:
+  airflow_db_data:
+  airflow_logs:

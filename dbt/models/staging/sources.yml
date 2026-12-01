@@ -1,0 +1,13 @@
+version: 2
+
+sources:
+  - name: bronze
+    schema: "{{ var('bronze_schema', 'bronze') }}"
+    description: "Raw, append-only tables populated by Python ingestion."
+    tables:
+      - name: counters_raw
+        description: "Raw hourly LTE performance counters per cell."
+      - name: cell_inventory_raw
+        description: "Raw daily cell inventory snapshots."
+      - name: opencellid_raw
+        description: "Raw OpenCelliD Egypt reference snapshot (data/602.csv)."

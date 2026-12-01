@@ -1,0 +1,13 @@
+.env
+data/
+data_faulty/
+__pycache__/
+.ipynb_checkpoints/
+.venv/
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
+.env.example
+COMMANDS.md
+project_struc.txt
+.agents/

@@ -1,0 +1,9 @@
+# Pinned from `pip freeze` inside the tools container after Phase 3 successful build
+pandas==3.1.1
+numpy==2.5.5
+SQLAlchemy==2.1.9
+psycopg2-binary==2.9.13
+pytest==9.2.0
+ruff==0.17.6
+dbt-core==1.13.0b1
+dbt-postgres==1.11.0

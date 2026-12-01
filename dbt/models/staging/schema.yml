@@ -1,0 +1,162 @@
+version: 2
+
+models:
+  - name: stg_counters
+    description: "Cleaned, deduplicated hourly LTE performance counters. Grain: one row per (cell_key, ts_hour)."
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - cell_key
+              - ts_hour
+    columns:
+      - name: cell_key
+        description: "Unique cell identifier formatted as mcc-net-area-cell."
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_cell_inventory')
+                field: cell_key
+      - name: ts_hour
+        description: "Hourly timestamp (start of the measurement hour)."
+        tests:
+          - not_null
+      - name: erab_setup_attempts
+        description: "Number of E-RAB setup attempts during the hour."
+      - name: erab_setup_success
+        description: "Number of successful E-RAB setups during the hour."
+      - name: erab_releases_total
+        description: "Total number of E-RAB releases during the hour."
+      - name: erab_abnormal_releases
+        description: "Number of abnormal E-RAB releases (drops) during the hour."
+      - name: dl_volume_mb
+        description: "Downlink traffic volume in megabytes."
+      - name: ul_volume_mb
+        description: "Uplink traffic volume in megabytes."
+      - name: prb_dl_used
+        description: "Average downlink Physical Resource Blocks (PRBs) used."
+      - name: prb_dl_available
+        description: "Total downlink Physical Resource Blocks (PRBs) available."
+      - name: active_users_avg
+        description: "Average number of active RRC-connected users."
+      - name: source_file
+        description: "Landing CSV file name from which this row was ingested."
+      - name: ingested_at
+        description: "Timestamp when this row was loaded into bronze."
+
+  - name: stg_cell_inventory
+    description: "Daily cell inventory snapshots. Grain: one row per (cell_key, snapshot_date)."
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - cell_key
+              - snapshot_date
+    columns:
+      - name: cell_key
+        description: "Unique cell identifier formatted as mcc-net-area-cell."
+        tests:
+          - not_null
+      - name: snapshot_date
+        description: "Snapshot date derived from the inventory source_file name."
+        tests:
+          - not_null
+      - name: region
+        description: "Geographic region of the cell (cairo or alexandria)."
+      - name: vendor
+        description: "Equipment vendor name."
+      - name: software_version
+        description: "Active software version on the cell at snapshot_date."
+      - name: bandwidth_mhz
+        description: "Channel bandwidth in MHz (10, 15, or 20)."
+      - name: source_file
+        description: "Landing CSV file name from which this row was ingested."
+      - name: ingested_at
+        description: "Timestamp when this row was loaded into bronze."
+
+  - name: stg_cells
+    description: "Cleaned LTE cell reference table from OpenCelliD Egypt snapshot."
+    columns:
+      - name: cell_key
+        description: "Unique cell identifier formatted as mcc-net-area-cell."
+        tests:
+          - unique
+          - not_null
+      - name: mcc
+        description: "Mobile Country Code (602 for Egypt)."
+      - name: operator_code
+        description: "Mobile Network Code (net) identifying the telecom operator."
+        tests:
+          - accepted_values:
+              arguments:
+                values: [1, 2, 3, 4, 10, 11]
+                quote: false
+              config:
+                severity: warn
+      - name: area_code
+        description: "Tracking Area Code (TAC) / Location Area Code."
+      - name: cell_id
+        description: "LTE Cell Identity (ECI)."
+      - name: lon
+        description: "Cell longitude in decimal degrees."
+      - name: lat
+        description: "Cell latitude in decimal degrees."
+      - name: samples
+        description: "Number of crowd-sourced measurements for this cell."
+      - name: location_confidence
+        description: "Confidence tier derived from samples: low (1), medium (2-4), high (5+)."
+        tests:
+          - accepted_values:
+              arguments:
+                values: ['low', 'medium', 'high']
+      - name: region
+        description: "Region derived from region_boxes seed (cairo, alexandria, or other)."
+      - name: created_at
+        description: "Timestamp when the cell was first observed in OpenCelliD."
+      - name: updated_at
+        description: "Timestamp when the cell was last updated in OpenCelliD."
+
+unit_tests:
+  - name: test_stg_counters_dedup_latest_wins
+    description: "Given duplicate (cell_key, ts_hour) rows, only the row with the latest ingested_at survives."
+    model: stg_counters
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: source('bronze', 'counters_raw')
+        rows:
+          - cell_key: "602-2-100-1"
+            ts_hour: "2026-08-01 00:00:00"
+            erab_setup_attempts: 100
+            erab_setup_success: 90
+            erab_releases_total: 88
+            erab_abnormal_releases: 2
+            dl_volume_mb: 500.0
+            ul_volume_mb: 50.0
+            prb_dl_used: 30
+            prb_dl_available: 50
+            active_users_avg: 10.0
+            source_file: "counters_20260801_00.csv"
+            ingested_at: "2026-08-01 01:00:00+00"
+          - cell_key: "602-2-100-1"
+            ts_hour: "2026-08-01 00:00:00"
+            erab_setup_attempts: 200
+            erab_setup_success: 195
+            erab_releases_total: 190
+            erab_abnormal_releases: 1
+            dl_volume_mb: 900.0
+            ul_volume_mb: 90.0
+            prb_dl_used: 40
+            prb_dl_available: 50
+            active_users_avg: 20.0
+            source_file: "counters_20260801_00_fix.csv"
+            ingested_at: "2026-08-01 03:00:00+00"
+    expect:
+      rows:
+        - cell_key: "602-2-100-1"
+          ts_hour: "2026-08-01 00:00:00"
+          erab_setup_attempts: 200
+          erab_setup_success: 195
+          source_file: "counters_20260801_00_fix.csv"
