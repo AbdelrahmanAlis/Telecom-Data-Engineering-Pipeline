@@ -44,6 +44,7 @@ x-airflow-common: &airflow-common
     - ./src:/opt/airflow/src
     - ./dbt:/opt/airflow/dbt
     - ./data:/opt/airflow/data
+    - ./tests:/opt/airflow/tests:ro
     - airflow_logs:/opt/airflow/logs
   depends_on:
     airflow-db:

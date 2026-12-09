@@ -36,6 +36,22 @@
    - **Decision:** Parameterize `sources.yml` (`var('bronze_schema', 'bronze')`) and `generate_schema_name.sql` (`var('schema_suffix', '')`).
    - **Why:** Enables isolated end-to-end validation on `bronze_faulty` → `silver_faulty` / `gold_faulty` while keeping default clean runs (`bronze` → `silver` / `gold`) 100% identical.
 
+## Phase 5 — Marts (Detectors) & Evaluation
+
+1. **Threshold Calibration (`kpi_thresholds.csv`: `0.035`, `min_volume = 50`; `capacity_util_threshold = 0.85`)**
+   - **Drop-rate rule:** Take `P99.5` of `erab_drop_rate` over eligible hours (`erab_releases_total >= 50`, `879,629` hours) in the clean scenario without reading `ground_truth.csv`, and round **up** to the next `0.5%`.
+   - **Observed drop-rate distribution:** P50=`0.005348`, P90=`0.014085`, P95=`0.017544`, P99=`0.026667`, **P99.5=`0.031056`**, P99.9=`0.040541`, Max=`0.086705`. Chosen value: `0.035` (`3.5%`), yielding `2,339` degraded hours (clean) and `2,322` degraded hours (faulty) after `--full-refresh` of `fact_cell_hour`.
+   - **Capacity-util rule:** Take `P99.5` of weekly mean busy-hour PRB utilization over full 7-day weeks (`5,112` cell-weeks) in the clean scenario (`P50=0.7160`, `P90=0.7829`, `P95=0.7924`, `P99=0.8129`, **`P99.5=0.8229`**, `P99.9=0.8910`, `Max=0.9981`), rounded up to `0.85` (`85%`).
+   - **Honesty Rule:** No parameter was tuned or modified after inspecting evaluation results.
+
+2. **Shared Gaps-and-Islands Macro (`assign_hour_islands`) & Scope-First Silent Classification**
+   - **Decision:** Centralize `(extract(epoch from ts_hour)::bigint / 3600) - row_number()` in `dbt/macros/build_hour_islands.sql` for both `mart_degraded_periods` and `mart_silent_periods`. In `mart_silent_periods`, classify each missing hour (`cell` vs. `network_wide`) **before** building islands per `(cell_key, scope)`.
+   - **Why:** Eliminates duplicated island SQL and prevents a cell-level outage from inheriting `network_wide` just because it borders a feed-outage hour.
+
+3. **Evaluation Isolation & `(incident_id, detector)` Grain (`eval` / `eval_faulty`)**
+   - **Decision:** Place `ground_truth` seed in `eval` (`eval_faulty`), enforce isolation across `models/`, `macros/`, `analyses/`, and `tests/` via `tests/test_dbt_guardrails.py`, evaluate `eval_incident_detection` at `(incident_id, detector)` grain (never merging detectors), and normalize `silent_cell` `end_ts` to `end_ts + 1 hour`.
+   - **Why:** Prevents data leakage, keeps recall transparent per `(incident, detector)` pair (e.g., `I4 × degraded_periods = false` vs. `I4 × config_change_impact = true`), and avoids counting feed-level outages as cell false alarms.
+
 ## Phase 3 — Silver Layer (dbt)
 
 1. **`generate_schema_name` macro override**

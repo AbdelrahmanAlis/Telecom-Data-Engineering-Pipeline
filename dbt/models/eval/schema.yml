@@ -1,0 +1,50 @@
+version: 2
+
+models:
+  - name: incident_windows
+    description: "Normalized ground_truth windows (exclusive end_ts; silent_cell end_ts + 1 hour)."
+    columns:
+      - name: incident_id
+        tests:
+          - unique
+          - not_null
+      - name: cell_key
+        tests:
+          - not_null
+
+  - name: eval_incident_detection
+    description: "One row per (incident_id, detector) pair with detection status and delay."
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - incident_id
+              - detector
+    columns:
+      - name: incident_id
+        tests:
+          - not_null
+      - name: detector
+        tests:
+          - not_null
+      - name: detected
+        tests:
+          - not_null
+
+  - name: eval_false_alarms
+    description: "Cell-level detector alerts with no overlapping mapped incident."
+    columns:
+      - name: detector
+        tests:
+          - not_null
+      - name: cell_key
+        tests:
+          - not_null
+
+  - name: eval_summary
+    description: "Per-detector recall, precision, and false alarms per 1,000 cell-days."
+    columns:
+      - name: detector
+        tests:
+          - unique
+          - not_null

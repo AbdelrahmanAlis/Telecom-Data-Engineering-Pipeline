@@ -1,0 +1,5 @@
+incident_id,cell_key,start_ts,end_ts,type,description
+I1,602-2-11160-27185155,2026-09-10 00:00:00,2026-09-15 00:00:00,gradual_degradation,"drop rate ramps up ~8x over 5 days, then recovers"
+I2,602-3-42094-8546563,2026-09-28 10:00:00,2026-09-28 15:00:00,silent_cell,no rows at all for hours 10-15 (inclusive)
+I3,602-2-12020-105046019,2026-08-01 00:00:00,2026-10-30 00:00:00,capacity_growth,load grows linearly to ~1.8x by the end
+I4,602-2-11310-54439966,2026-09-24 00:00:00,2026-10-30 00:00:00,config_change_degradation,"software_version 1.0 -> 1.1, drop rate x3 afterwards"

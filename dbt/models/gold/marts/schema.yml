@@ -1,0 +1,180 @@
+version: 2
+
+models:
+  - name: mart_cell_day_kpis
+    description: "Daily cell KPI summary computed by summing counters first, then dividing."
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - cell_key
+              - day_date
+    columns:
+      - name: cell_key
+        tests:
+          - not_null
+      - name: day_date
+        tests:
+          - not_null
+
+  - name: mart_worst_cells_7d
+    description: "Q1: Worst cells per region by drop rate over the last 7 days with delta vs previous 7 days."
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - region
+              - cell_key
+    columns:
+      - name: region
+        tests:
+          - not_null
+      - name: cell_key
+        tests:
+          - not_null
+
+  - name: mart_degraded_periods
+    description: "Q2: Consecutive degraded hours per cell (n_hours >= min_consecutive_hours)."
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - cell_key
+              - period_start
+    columns:
+      - name: cell_key
+        tests:
+          - not_null
+      - name: period_start
+        tests:
+          - not_null
+      - name: period_end
+        tests:
+          - not_null
+      - name: n_hours
+        tests:
+          - not_null
+      - name: alert_ts
+        tests:
+          - not_null
+
+  - name: mart_silent_periods
+    description: "Q3: Consecutive missing hours per cell (n_hours >= min_silent_hours), tagged as cell or network_wide."
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - cell_key
+              - period_start
+    columns:
+      - name: cell_key
+        tests:
+          - not_null
+      - name: period_start
+        tests:
+          - not_null
+      - name: period_end
+        tests:
+          - not_null
+      - name: n_hours
+        tests:
+          - not_null
+      - name: scope
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['cell', 'network_wide']
+
+  - name: mart_capacity_risk
+    description: "Q4: First full week each cell exceeded capacity_util_threshold or showed sustained weekly growth."
+    columns:
+      - name: cell_key
+        tests:
+          - unique
+          - not_null
+      - name: week_start
+        tests:
+          - not_null
+      - name: alert_ts
+        tests:
+          - not_null
+
+  - name: mart_config_change_impact
+    description: "Q5: Before/after drop-rate comparison and two-proportion z-test for non-first dim_cell versions."
+    columns:
+      - name: cell_sk
+        tests:
+          - unique
+          - not_null
+      - name: cell_key
+        tests:
+          - not_null
+      - name: verdict
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['degraded', 'improved', 'neutral']
+
+unit_tests:
+  - name: test_mart_degraded_periods_islands
+    description: "Verify consecutive hours, gap splitting, midnight crossing, and isolated hour filtering."
+    model: mart_degraded_periods
+    given:
+      - input: ref('detection_params')
+        rows:
+          - param: "min_consecutive_hours"
+            value: 4
+      - input: ref('fact_cell_hour')
+        rows:
+          # Island 1: 4 consecutive hours (10..13), then gap at 14, then Island 2 (15..18)
+          - {cell_key: "C1", ts_hour: "2026-08-01 10:00:00", degraded_hour: true,  erab_abnormal_releases: 5, erab_releases_total: 100, erab_drop_rate: 0.05}
+          - {cell_key: "C1", ts_hour: "2026-08-01 11:00:00", degraded_hour: true,  erab_abnormal_releases: 5, erab_releases_total: 100, erab_drop_rate: 0.05}
+          - {cell_key: "C1", ts_hour: "2026-08-01 12:00:00", degraded_hour: true,  erab_abnormal_releases: 5, erab_releases_total: 100, erab_drop_rate: 0.05}
+          - {cell_key: "C1", ts_hour: "2026-08-01 13:00:00", degraded_hour: true,  erab_abnormal_releases: 5, erab_releases_total: 100, erab_drop_rate: 0.05}
+          - {cell_key: "C1", ts_hour: "2026-08-01 14:00:00", degraded_hour: false, erab_abnormal_releases: 1, erab_releases_total: 100, erab_drop_rate: 0.01}
+          - {cell_key: "C1", ts_hour: "2026-08-01 15:00:00", degraded_hour: true,  erab_abnormal_releases: 6, erab_releases_total: 100, erab_drop_rate: 0.06}
+          - {cell_key: "C1", ts_hour: "2026-08-01 16:00:00", degraded_hour: true,  erab_abnormal_releases: 6, erab_releases_total: 100, erab_drop_rate: 0.06}
+          - {cell_key: "C1", ts_hour: "2026-08-01 17:00:00", degraded_hour: true,  erab_abnormal_releases: 6, erab_releases_total: 100, erab_drop_rate: 0.06}
+          - {cell_key: "C1", ts_hour: "2026-08-01 18:00:00", degraded_hour: true,  erab_abnormal_releases: 6, erab_releases_total: 100, erab_drop_rate: 0.06}
+          # Island 3: crosses midnight (22:00..01:00)
+          - {cell_key: "C2", ts_hour: "2026-08-02 22:00:00", degraded_hour: true,  erab_abnormal_releases: 4, erab_releases_total: 100, erab_drop_rate: 0.04}
+          - {cell_key: "C2", ts_hour: "2026-08-02 23:00:00", degraded_hour: true,  erab_abnormal_releases: 4, erab_releases_total: 100, erab_drop_rate: 0.04}
+          - {cell_key: "C2", ts_hour: "2026-08-03 00:00:00", degraded_hour: true,  erab_abnormal_releases: 4, erab_releases_total: 100, erab_drop_rate: 0.04}
+          - {cell_key: "C2", ts_hour: "2026-08-03 01:00:00", degraded_hour: true,  erab_abnormal_releases: 4, erab_releases_total: 100, erab_drop_rate: 0.04}
+          # Isolated single hour (must be filtered out)
+          - {cell_key: "C3", ts_hour: "2026-08-05 08:00:00", degraded_hour: true,  erab_abnormal_releases: 8, erab_releases_total: 100, erab_drop_rate: 0.08}
+    expect:
+      rows:
+        - {cell_key: "C1", period_start: "2026-08-01 10:00:00", period_end: "2026-08-01 13:00:00", n_hours: 4, alert_ts: "2026-08-01 14:00:00"}
+        - {cell_key: "C1", period_start: "2026-08-01 15:00:00", period_end: "2026-08-01 18:00:00", n_hours: 4, alert_ts: "2026-08-01 19:00:00"}
+        - {cell_key: "C2", period_start: "2026-08-02 22:00:00", period_end: "2026-08-03 01:00:00", n_hours: 4, alert_ts: "2026-08-03 02:00:00"}
+
+  - name: test_mart_silent_periods_islands_by_scope
+    description: "Verify missing hours are classified first and islands are built per (cell_key, scope)."
+    model: mart_silent_periods
+    given:
+      - input: ref('detection_params')
+        rows:
+          - {param: "min_silent_hours", value: 3}
+          - {param: "network_wide_missing_share", value: 0.50}
+      - input: ref('dim_cell')
+        rows:
+          - {cell_key: "C1"}
+          - {cell_key: "C2"}
+          - {cell_key: "C3"}
+          - {cell_key: "C4"}
+      - input: ref('missing_cell_hours')
+        rows:
+          # Hour 10: 3 of 4 cells missing (share = 0.75 >= 0.50 -> network_wide)
+          # Hours 11..13: 1 of 4 cells missing (share = 0.25 < 0.50 -> cell)
+          - {cell_key: "C1", ts_hour: "2026-08-01 10:00:00"}
+          - {cell_key: "C2", ts_hour: "2026-08-01 10:00:00"}
+          - {cell_key: "C3", ts_hour: "2026-08-01 10:00:00"}
+          - {cell_key: "C1", ts_hour: "2026-08-01 11:00:00"}
+          - {cell_key: "C1", ts_hour: "2026-08-01 12:00:00"}
+          - {cell_key: "C1", ts_hour: "2026-08-01 13:00:00"}
+    expect:
+      rows:
+        - {cell_key: "C1", period_start: "2026-08-01 11:00:00", period_end: "2026-08-01 13:00:00", n_hours: 3, scope: "cell", alert_ts: "2026-08-01 14:00:00"}

@@ -1,8 +1,8 @@
 # Network KPI Pipeline — Data Contract
 
-**Version:** 1.1  
+**Version:** 1.2  
 **Owner:** Data Engineering  
-**Applies to:** `landing` CSV exports → `bronze` / `ops` → `silver` → `gold`
+**Applies to:** `landing` CSV exports → `bronze` / `ops` → `silver` → `gold` → `eval`
 
 ---
 
@@ -36,12 +36,28 @@
 | **DQ-07 (D6 Evolution)** | Ingestion | **Controlled schema evolution:** Approved optional columns (added to `OPTIONAL_COUNTER_COLUMNS` after review) are accepted and stored in `bronze.counters_raw.extra_cols` (`JSONB`). | File loads (`status = 'success'`). Previously `failed` files retry automatically on the next run with no manual file moves. |
 | **DQ-08** | Silver | **Deduplication:** `stg_counters` keeps the latest `ingested_at` per `(cell_key, ts_hour)`. | Enforced by `dbt_utils.unique_combination_of_columns`. |
 | **DQ-09** | Gold | **SCD2 & KPI bounds:** `dim_cell` has 1 `is_current` per `cell_key` and contiguous `[valid_from, valid_to)`; rate KPIs are in `[0, 1]`. | Enforced by dbt schema and singular tests. |
+| **DQ-10** | Gold Marts | **Period invariants:** `mart_degraded_periods` and `mart_silent_periods` satisfy `period_end >= period_start`, `n_hours = hours(period_start..period_end inclusive)`, and non-overlapping periods per `cell_key`. | Enforced by singular tests (`assert_degraded_periods_invariants`, `assert_silent_periods_invariants`). |
+| **DQ-11** | Evaluation | **Ground-truth isolation & `end_ts` semantics:** `ground_truth` is referenced ONLY in `models/eval/`. `incident_windows.window_end_exclusive` equals `end_ts` for all incident types EXCEPT `silent_cell`, where `end_ts` is inclusive (last silent hour) so `window_end_exclusive = end_ts + 1 hour`. | Enforced by `tests/test_dbt_guardrails.py` and `eval.incident_windows`. |
 
 ---
 
-## 3. Changelog
+## 3. Gold Marts & Evaluation Outputs (v1.2)
+
+- **Gold Marts (`gold` / `gold_faulty`):**
+  - `mart_cell_day_kpis` (`table`, grain `(cell_key, day_date)`)
+  - `mart_worst_cells_7d` (`view`, Q1: worst cells per region over last 7 days + 7d delta)
+  - `mart_degraded_periods` (`table`, Q2: gaps-and-islands consecutive degraded hours `>= min_consecutive_hours`)
+  - `mart_silent_periods` (`table`, Q3: consecutive missing hours `>= min_silent_hours`, `scope` in `{'cell', 'network_wide'}`)
+  - `mart_capacity_risk` (`table`, Q4: first full week crossing `capacity_util_threshold` or 3-week sustained growth)
+  - `mart_config_change_impact` (`table`, Q5: before/after `change_window_days` comparison + two-proportion z-test)
+- **Evaluation (`eval` / `eval_faulty`):** `incident_windows`, `eval_incident_detection`, `eval_false_alarms`, `eval_summary`.
+
+---
+
+## 4. Changelog
 
 | Version | Date | Summary of Changes |
 |---|---|---|
 | **1.0** | 2026-11-29 | Initial data contract covering Bronze/Silver/Gold schemas and ingestion validation rules (Phases 2–4). |
 | **1.1** | 2026-12-01 | **Phase 2c Hardening:** Updated **DQ-01** to reject `NULL`/blank values in any required counter column (`null_counter:<column>`) to `ops.rejected_rows` with full `raw_row` preserved. Added **DQ-06 / DQ-07** for D6 strict rejection of unapproved columns, end-of-run failure summary with non-zero exit code, and controlled acceptance via `OPTIONAL_COUNTER_COLUMNS` + `extra_cols JSONB`. |
+| **1.2** | 2026-12-02 | **Phase 5 Marts & Evaluation:** Added **DQ-10** (mart period invariants), **DQ-11** (`ground_truth` isolation & `silent_cell` inclusive `end_ts` → `+ 1 hour` exclusive normalization), and documented the 6 Gold marts and 4 Evaluation models. |

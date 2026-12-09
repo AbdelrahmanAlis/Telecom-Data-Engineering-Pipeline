@@ -4,6 +4,8 @@
 FROM apache/airflow:3.3.1
 
 USER airflow
-# TODO: after the first successful build, run `pip freeze` in the venv and pin dbt-postgres.
 RUN python -m venv /home/airflow/dbt_venv \
- && /home/airflow/dbt_venv/bin/pip install --no-cache-dir dbt-postgres
+ && /home/airflow/dbt_venv/bin/pip install --no-cache-dir \
+    dbt-core==1.13.0b1 \
+    dbt-postgres==1.11.0 \
+ && pip install --no-cache-dir pytest==9.2.0

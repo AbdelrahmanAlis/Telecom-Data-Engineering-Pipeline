@@ -23,7 +23,12 @@ models:
     gold:
       +schema: gold
       +materialized: table
+    eval:
+      +schema: eval
+      +materialized: table
 
 seeds:
   network_kpi:
     +schema: silver
+    ground_truth:
+      +schema: eval

@@ -1,0 +1,6 @@
+incident_type,detector
+gradual_degradation,degraded_periods
+config_change_degradation,degraded_periods
+config_change_degradation,config_change_impact
+silent_cell,silent_periods
+capacity_growth,capacity_risk

@@ -1,0 +1,10 @@
+param,value
+min_consecutive_hours,4
+min_silent_hours,3
+network_wide_missing_share,0.25
+capacity_util_threshold,0.85
+capacity_growth_weeks,3
+capacity_growth_min_rel,0.10
+change_window_days,7
+change_min_rel_increase,0.5
+change_min_z,3
