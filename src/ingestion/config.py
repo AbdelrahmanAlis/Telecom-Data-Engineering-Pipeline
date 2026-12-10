@@ -22,6 +22,8 @@ class Config:
     password: str
     data_dir: Path
     optional_counter_columns: tuple[str, ...] = ()
+    bronze_schema: str = "bronze"
+    ops_schema: str = "ops"
 
 
 def load_config() -> Config:
@@ -58,6 +60,8 @@ def load_config() -> Config:
 
     raw_opt = os.environ.get("OPTIONAL_COUNTER_COLUMNS", "").strip()
     optional_cols = tuple(c.strip() for c in raw_opt.split(",") if c.strip())
+    bronze_schema = os.environ.get("BRONZE_SCHEMA", "bronze").strip() or "bronze"
+    ops_schema = os.environ.get("OPS_SCHEMA", "ops").strip() or "ops"
 
     return Config(
         host=host,
@@ -67,4 +71,6 @@ def load_config() -> Config:
         password=password,
         data_dir=Path(data_dir),
         optional_counter_columns=optional_cols,
+        bronze_schema=bronze_schema,
+        ops_schema=ops_schema,
     )

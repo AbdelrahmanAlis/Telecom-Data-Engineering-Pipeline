@@ -634,3 +634,83 @@ class TestFaultHandling:
                 r[0] for r in conn.execute(text(f"SELECT file_name FROM {TEST_OPS}.file_audit")).fetchall()
             }
         assert missing_names.isdisjoint(all_audited)
+
+
+# ===========================================================================
+# Missing-file audit & --day filtering
+# ===========================================================================
+
+class TestMissingFileAuditAndDayFilter:
+    def test_day_filter_processes_only_requested_day(self, clean_db, tmp_path):
+        """ingest_directory(..., day='2026-08-01') ignores files from other days."""
+        engine = clean_db
+        d1 = tmp_path / "landing" / "counters" / "dt=2026-08-01"
+        d2 = tmp_path / "landing" / "counters" / "dt=2026-08-02"
+        d1.mkdir(parents=True)
+        d2.mkdir(parents=True)
+        write_counters(d1 / "counters_20260801_00.csv", [good_counter(ts="2026-08-01 00:00:00")])
+        write_counters(d2 / "counters_20260802_00.csv", [good_counter(ts="2026-08-02 00:00:00")])
+
+        res = ingest_directory(
+            engine, tmp_path, "counters",
+            bronze_schema=TEST_BRONZE, ops_schema=TEST_OPS,
+            day="2026-08-01",
+        )
+        assert [r["file_name"] for r in res] == ["counters_20260801_00.csv"]
+        assert count_rows(engine, f"{TEST_BRONZE}.counters_raw") == 1
+
+    def test_missing_file_audited_idempotent_and_later_load_succeeds(self, clean_db, tmp_path):
+        """
+        1) Missing file is recorded with status='missing' in ops.file_audit.
+        2) Rerunning check_files for the same day creates no duplicate rows.
+        3) When the file later arrives, ingestion loads it to bronze and marks 'success'.
+        """
+        from ingestion.check_files import check_landing_files, record_missing_files
+
+        engine = clean_db
+        day = "2026-08-01"
+
+        # Run 1: empty landing -> 25 missing files audited
+        chk1 = check_landing_files(tmp_path, event_day=day, run_day=day)
+        n1 = record_missing_files(engine, chk1, ops_schema=TEST_OPS)
+        assert n1 == 25
+        assert count_rows(engine, f"{TEST_OPS}.file_audit") == 25
+
+        # Run 2 (same day rerun): still 25 rows (no duplicates)
+        chk2 = check_landing_files(tmp_path, event_day=day, run_day=day)
+        record_missing_files(engine, chk2, ops_schema=TEST_OPS)
+        assert count_rows(engine, f"{TEST_OPS}.file_audit") == 25
+
+        # Now counter hour 00 arrives -> must NOT be blocked by 'missing' row
+        cnt_dir = tmp_path / "landing" / "counters" / f"dt={day}"
+        cnt_dir.mkdir(parents=True)
+        f00 = cnt_dir / "counters_20260801_00.csv"
+        write_counters(f00, [good_counter(ts="2026-08-01 00:00:00")])
+
+        res = ingest_directory(
+            engine, tmp_path, "counters",
+            bronze_schema=TEST_BRONZE, ops_schema=TEST_OPS,
+            day=day,
+        )
+        assert len(res) == 1
+        assert res[0]["status"] == "success"
+        assert count_rows(engine, f"{TEST_BRONZE}.counters_raw") == 1
+
+        with engine.connect() as conn:
+            statuses = [
+                r[0] for r in conn.execute(
+                    text(
+                        f"SELECT status FROM {TEST_OPS}.file_audit "
+                        "WHERE file_name = 'counters_20260801_00.csv' ORDER BY id"
+                    )
+                ).fetchall()
+            ]
+        assert statuses[-1] == "success"
+
+        # Subsequent run skips the now-loaded file
+        res2 = ingest_directory(
+            engine, tmp_path, "counters",
+            bronze_schema=TEST_BRONZE, ops_schema=TEST_OPS,
+            day=day,
+        )
+        assert [r["status"] for r in res2] == ["skipped"]

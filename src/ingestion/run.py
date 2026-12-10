@@ -40,21 +40,29 @@ def main() -> None:
     )
     ap.add_argument(
         "--bronze-schema",
-        default="bronze",
-        help="Target bronze schema (default: bronze).",
+        default=None,
+        help="Target bronze schema (default: BRONZE_SCHEMA env or 'bronze').",
     )
     ap.add_argument(
         "--ops-schema",
-        default="ops",
-        help="Target ops schema (default: ops).",
+        default=None,
+        help="Target ops schema (default: OPS_SCHEMA env or 'ops').",
+    )
+    ap.add_argument(
+        "--day",
+        default=None,
+        help="Limit ingestion to files of this event day (YYYY-MM-DD).",
     )
     args = ap.parse_args()
 
     cfg = load_config()
+    bronze_schema = args.bronze_schema or cfg.bronze_schema
+    ops_schema = args.ops_schema or cfg.ops_schema
+
     engine = make_engine(cfg)
     ensure_tables(
         engine,
-        schemas={"bronze": args.bronze_schema, "ops": args.ops_schema},
+        schemas={"bronze": bronze_schema, "ops": ops_schema},
     )
 
     results = ingest_directory(
@@ -62,9 +70,10 @@ def main() -> None:
         cfg.data_dir,
         args.kind,
         args.limit,
-        bronze_schema=args.bronze_schema,
-        ops_schema=args.ops_schema,
+        bronze_schema=bronze_schema,
+        ops_schema=ops_schema,
         optional_columns=cfg.optional_counter_columns if args.kind == "counters" else None,
+        day=args.day,
     )
 
     # ---- summary ----

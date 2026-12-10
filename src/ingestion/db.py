@@ -95,11 +95,14 @@ _DDL = [
         ingested_at   TIMESTAMPTZ NOT NULL DEFAULT now()
     )
     """,
-    # ops.file_audit — one row per file, tracks processing status
+    # ops.file_audit — one row per (file_name, run_day), tracks processing & missing status
     """
     CREATE TABLE IF NOT EXISTS ops.file_audit (
         id            SERIAL      PRIMARY KEY,
-        file_name     TEXT        NOT NULL UNIQUE,
+        file_name     TEXT        NOT NULL,
+        kind          TEXT,
+        event_day     DATE,
+        run_day       DATE,
         checksum      TEXT        NOT NULL,
         status        TEXT        NOT NULL,
         rows_read     INTEGER,
@@ -107,8 +110,31 @@ _DDL = [
         rows_rejected INTEGER,
         started_at    TIMESTAMPTZ NOT NULL,
         finished_at   TIMESTAMPTZ,
-        error         TEXT
+        detected_at   TIMESTAMPTZ,
+        error         TEXT,
+        UNIQUE (file_name, run_day)
     )
+    """,
+    # Idempotent upgrade for existing ops.file_audit tables
+    """
+    ALTER TABLE ops.file_audit
+        ADD COLUMN IF NOT EXISTS kind TEXT,
+        ADD COLUMN IF NOT EXISTS event_day DATE,
+        ADD COLUMN IF NOT EXISTS run_day DATE,
+        ADD COLUMN IF NOT EXISTS detected_at TIMESTAMPTZ
+    """,
+    """
+    UPDATE ops.file_audit
+       SET run_day = started_at::date
+     WHERE run_day IS NULL
+    """,
+    """
+    ALTER TABLE ops.file_audit
+        DROP CONSTRAINT IF EXISTS file_audit_file_name_key
+    """,
+    """
+    CREATE UNIQUE INDEX IF NOT EXISTS file_audit_file_name_run_day_key
+        ON ops.file_audit (file_name, run_day)
     """,
     # ops.rejected_rows — one row per rejected data row (with reason + raw payload)
     """

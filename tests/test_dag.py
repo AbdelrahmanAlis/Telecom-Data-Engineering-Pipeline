@@ -4,6 +4,7 @@ Requires Airflow 3.x (skipped automatically when run in containers without Airfl
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 from pathlib import Path
 
@@ -13,7 +14,6 @@ airflow_sdk = pytest.importorskip("airflow.sdk")
 
 DAG_PATH = Path(__file__).resolve().parent.parent / "airflow" / "dags" / "network_kpi_daily.py"
 if not DAG_PATH.exists():
-    # Inside Airflow container, dags live at /opt/airflow/dags
     DAG_PATH = Path("/opt/airflow/dags/network_kpi_daily.py")
 
 
@@ -29,15 +29,34 @@ def test_dag_imports_and_has_expected_tasks():
     assert dag.dag_id == "network_kpi_daily"
     assert dag.max_active_runs == 1
     assert dag.catchup is False
-    assert set(dag.task_ids) == {"ingest_inventory", "ingest_counters", "dbt_build"}
+    assert "run_date" in dag.params
+    assert set(dag.task_ids) == {
+        "check_files",
+        "ingest_inventory",
+        "ingest_counters",
+        "should_run_dbt",
+        "dbt_build",
+    }
 
 
 def test_dag_task_dependencies():
     dag = _load_dag()
-    t_inv = dag.get_task("ingest_inventory")
-    t_cnt = dag.get_task("ingest_counters")
-    t_dbt = dag.get_task("dbt_build")
+    assert dag.get_task("check_files").downstream_task_ids == {"ingest_inventory"}
+    assert dag.get_task("ingest_inventory").downstream_task_ids == {"ingest_counters"}
+    assert dag.get_task("ingest_counters").downstream_task_ids == {"should_run_dbt"}
+    assert dag.get_task("should_run_dbt").downstream_task_ids == {"dbt_build"}
+    assert dag.get_task("dbt_build").downstream_task_ids == set()
 
-    assert t_inv.downstream_task_ids == {"ingest_counters"}
-    assert t_cnt.downstream_task_ids == {"dbt_build"}
-    assert t_dbt.downstream_task_ids == set()
+
+def test_no_heavy_imports_at_module_level():
+    tree = ast.parse(DAG_PATH.read_text(encoding="utf-8"))
+    top_imports: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top_imports.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            top_imports.add(node.module.split(".")[0])
+
+    forbidden = {"pandas", "numpy", "sqlalchemy", "psycopg2", "ingestion"}
+    assert top_imports.isdisjoint(forbidden), f"Heavy module-level imports found: {top_imports & forbidden}"

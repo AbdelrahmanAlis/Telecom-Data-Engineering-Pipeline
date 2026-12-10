@@ -35,7 +35,10 @@ x-airflow-common: &airflow-common
     AIRFLOW_CONN_WAREHOUSE: postgresql://${WAREHOUSE_USER:-kpi}@warehouse:5432/${WAREHOUSE_DB:-network_kpi}
     # our own code + dbt
     PYTHONPATH: /opt/airflow/src
-    DATA_DIR: /opt/airflow/data
+    DATA_DIR: ${DRILL_DATA_DIR:-/opt/airflow/data}
+    BRONZE_SCHEMA: ${DRILL_BRONZE_SCHEMA:-bronze}
+    OPS_SCHEMA: ${DRILL_OPS_SCHEMA:-ops}
+    SCHEMA_SUFFIX: ${DRILL_SCHEMA_SUFFIX:-}
     DBT_PROFILES_DIR: /opt/airflow/dbt
     DBT_TARGET_PATH: /tmp/dbt_target
     DBT_LOG_PATH: /tmp/dbt_logs
@@ -44,6 +47,8 @@ x-airflow-common: &airflow-common
     - ./src:/opt/airflow/src
     - ./dbt:/opt/airflow/dbt
     - ./data:/opt/airflow/data
+    - ./data_faulty:/opt/airflow/data_faulty:ro
+    - ./data_drill:/opt/airflow/data_drill
     - ./tests:/opt/airflow/tests:ro
     - airflow_logs:/opt/airflow/logs
   depends_on:

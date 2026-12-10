@@ -25,6 +25,7 @@ import pandas as pd
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
+from ingestion.check_files import extract_event_day
 from ingestion.validate import (
     COUNTER_COLUMNS,
     INVENTORY_COLUMNS,
@@ -74,6 +75,8 @@ def _write_audit_failed(
     started_at: datetime,
     error: str,
     ops_schema: str,
+    kind: str | None = None,
+    event_day: str | None = None,
 ) -> None:
     """
     Write (or update) a 'failed' audit row in its own independent connection.
@@ -82,17 +85,22 @@ def _write_audit_failed(
     even if the caller's main transaction is rolled back.  That is intentional:
     the operator needs to be able to find which file failed and why.
     """
+    run_day = started_at.date()
     with engine.begin() as conn:
         conn.execute(
             text(
                 f"""
                 INSERT INTO {ops_schema}.file_audit
-                    (file_name, checksum, status, rows_read, rows_loaded,
-                     rows_rejected, started_at, finished_at, error)
+                    (file_name, kind, event_day, run_day, checksum, status,
+                     rows_read, rows_loaded, rows_rejected,
+                     started_at, finished_at, error)
                 VALUES
-                    (:fn, :cs, 'failed', NULL, NULL, NULL, :start, :finish, :err)
-                ON CONFLICT (file_name) DO UPDATE
-                    SET status      = 'failed',
+                    (:fn, :kind, :event_day, :run_day, :cs, 'failed',
+                     NULL, NULL, NULL, :start, :finish, :err)
+                ON CONFLICT (file_name, run_day) DO UPDATE
+                    SET kind        = COALESCE(EXCLUDED.kind, {ops_schema}.file_audit.kind),
+                        event_day   = COALESCE(EXCLUDED.event_day, {ops_schema}.file_audit.event_day),
+                        status      = 'failed',
                         checksum    = EXCLUDED.checksum,
                         finished_at = EXCLUDED.finished_at,
                         error       = EXCLUDED.error
@@ -100,6 +108,9 @@ def _write_audit_failed(
             ),
             {
                 "fn": file_name,
+                "kind": kind,
+                "event_day": event_day,
+                "run_day": run_day,
                 "cs": checksum,
                 "start": started_at,
                 "finish": datetime.now(tz=timezone.utc),
@@ -277,12 +288,16 @@ def ingest_file(
     """
     file_name = path.name
     started_at = datetime.now(tz=timezone.utc)
+    run_day = started_at.date()
+    event_day = extract_event_day(path, kind)
 
     # 1 — checksum (outside any transaction; pure I/O)
     try:
         checksum = sha256_file(path)
     except OSError as exc:
-        _write_audit_failed(engine, file_name, "", started_at, str(exc), ops_schema)
+        _write_audit_failed(
+            engine, file_name, "", started_at, str(exc), ops_schema, kind=kind, event_day=event_day
+        )
         return _result(file_name, 0, 0, 0, "failed", error=str(exc))
 
     # 2 — idempotency check
@@ -296,7 +311,7 @@ def ingest_file(
         df = pd.read_csv(path, dtype=str)
     except Exception as exc:
         _write_audit_failed(
-            engine, file_name, checksum, started_at, str(exc), ops_schema
+            engine, file_name, checksum, started_at, str(exc), ops_schema, kind=kind, event_day=event_day
         )
         return _result(file_name, 0, 0, 0, "failed", error=str(exc))
 
@@ -320,7 +335,7 @@ def ingest_file(
         check_not_empty(df, file_name)
     except FileValidationError as exc:
         _write_audit_failed(
-            engine, file_name, checksum, started_at, str(exc), ops_schema
+            engine, file_name, checksum, started_at, str(exc), ops_schema, kind=kind, event_day=event_day
         )
         return _result(file_name, rows_read, 0, rows_read, "failed", error=str(exc))
 
@@ -373,16 +388,18 @@ def ingest_file(
                 text(
                     f"""
                     INSERT INTO {ops_schema}.file_audit (
-                        file_name, checksum, status,
+                        file_name, kind, event_day, run_day, checksum, status,
                         rows_read, rows_loaded, rows_rejected,
                         started_at, finished_at, error
                     ) VALUES (
-                        :fn, :cs, 'success',
+                        :fn, :kind, :event_day, :run_day, :cs, 'success',
                         :read, :loaded, :rejected,
                         :start, :finish, NULL
                     )
-                    ON CONFLICT (file_name) DO UPDATE
-                        SET checksum      = EXCLUDED.checksum,
+                    ON CONFLICT (file_name, run_day) DO UPDATE
+                        SET kind          = EXCLUDED.kind,
+                            event_day     = EXCLUDED.event_day,
+                            checksum      = EXCLUDED.checksum,
                             status        = 'success',
                             rows_read     = EXCLUDED.rows_read,
                             rows_loaded   = EXCLUDED.rows_loaded,
@@ -393,20 +410,23 @@ def ingest_file(
                     """
                 ),
                 {
-                    "fn":       file_name,
-                    "cs":       checksum,
-                    "read":     rows_read,
-                    "loaded":   rows_loaded,
-                    "rejected": rows_rejected,
-                    "start":    started_at,
-                    "finish":   datetime.now(tz=timezone.utc),
+                    "fn":        file_name,
+                    "kind":      kind,
+                    "event_day": event_day,
+                    "run_day":   run_day,
+                    "cs":        checksum,
+                    "read":      rows_read,
+                    "loaded":    rows_loaded,
+                    "rejected":  rows_rejected,
+                    "start":     started_at,
+                    "finish":    datetime.now(tz=timezone.utc),
                 },
             )
 
     except Exception as exc:
         logger.error("failed to load %s: %s", file_name, exc)
         _write_audit_failed(
-            engine, file_name, checksum, started_at, str(exc), ops_schema
+            engine, file_name, checksum, started_at, str(exc), ops_schema, kind=kind, event_day=event_day
         )
         return _result(file_name, rows_read, 0, 0, "failed", error=str(exc))
 
@@ -429,9 +449,11 @@ def ingest_directory(
     bronze_schema: str = "bronze",
     ops_schema: str = "ops",
     optional_columns: list[str] | tuple[str, ...] | None = None,
+    day: str | None = None,
 ) -> list[dict]:
     """
     Discover all files matching `kind` under `root`, sorted for determinism.
+    When `day` (YYYY-MM-DD) is given, limit discovery to that event day.
     Returns a list of result dicts from ingest_file().
     """
     spec = _KIND_SPEC.get(kind)
@@ -440,6 +462,9 @@ def ingest_directory(
             f"Unknown kind: {kind!r}. Must be one of {list(_KIND_SPEC)}."
         )
     files = sorted(root.glob(spec["glob"]))
+
+    if day is not None:
+        files = [p for p in files if extract_event_day(p, kind) == day]
 
     if limit is not None:
         files = files[:limit]
