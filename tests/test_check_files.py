@@ -40,12 +40,22 @@ def test_all_present(tmp_path):
 
 def test_inventory_missing(tmp_path):
     _touch_expected(tmp_path, "2026-08-01", skip_inv=True)
-    res = check_landing_files(tmp_path, "2026-08-01")
+    res = check_landing_files(tmp_path, "2026-08-01", has_prior_inventory=True)
     assert len(res["inventory"]["missing"]) == 1
     assert res["counters"]["missing"] == []
     assert res["run_inventory"] is False
     assert res["run_counters"] is True
+    assert res["has_prior_inventory"] is True
     assert res["run_dbt"] is True
+
+
+def test_inventory_missing_no_prior_inventory_skips_dbt(tmp_path):
+    _touch_expected(tmp_path, "2026-08-01", skip_inv=True)
+    res = check_landing_files(tmp_path, "2026-08-01", has_prior_inventory=False)
+    assert res["run_inventory"] is False
+    assert res["run_counters"] is True
+    assert res["has_prior_inventory"] is False
+    assert res["run_dbt"] is False
 
 
 def test_all_24_counters_missing(tmp_path):

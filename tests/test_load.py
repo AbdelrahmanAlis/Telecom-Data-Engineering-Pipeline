@@ -714,3 +714,18 @@ class TestMissingFileAuditAndDayFilter:
             day=day,
         )
         assert [r["status"] for r in res2] == ["skipped"]
+
+    def test_has_prior_inventory(self, clean_db, tmp_path):
+        """has_prior_inventory returns False on empty bronze, True once inventory exists."""
+        from ingestion.check_files import has_prior_inventory
+
+        engine = clean_db
+        assert has_prior_inventory(engine, bronze_schema=TEST_BRONZE) is False
+
+        inv_file = tmp_path / "cell_inventory_2026-08-01.csv"
+        write_inventory(inv_file, [
+            {"cell_key": "A-1-2-3", "region": "cairo",
+             "vendor": "vendor_a", "software_version": "1.0", "bandwidth_mhz": 20},
+        ])
+        _ingest(engine, inv_file, kind="inventory")
+        assert has_prior_inventory(engine, bronze_schema=TEST_BRONZE) is True

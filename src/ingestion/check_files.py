@@ -77,10 +77,15 @@ def check_landing_files(
     data_dir: Path,
     event_day: str,
     run_day: str | None = None,
+    has_prior_inventory: bool = True,
 ) -> dict:
     """
     Compare expected files for `event_day` against `data_dir`.
     Returns an XCom-serializable dict with expected/found/missing lists and run flags.
+
+    Option 2 rule: `run_dbt` is True when today's inventory is present, OR when
+    counters are present AND `bronze.cell_inventory_raw` already has prior rows
+    (so `dim_cell` is non-empty and the `fact -> dim_cell` test can pass).
     """
     expected = expected_files_for_day(event_day)
     result: dict = {
@@ -102,8 +107,18 @@ def check_landing_files(
     run_counters = len(result["counters"]["found"]) > 0
     result["run_inventory"] = run_inventory
     result["run_counters"] = run_counters
-    result["run_dbt"] = run_inventory or run_counters
+    result["has_prior_inventory"] = has_prior_inventory
+    result["run_dbt"] = run_inventory or (run_counters and has_prior_inventory)
     return result
+
+
+def has_prior_inventory(engine: Engine, bronze_schema: str = "bronze") -> bool:
+    """Return True if {bronze_schema}.cell_inventory_raw already has at least 1 row."""
+    with engine.connect() as conn:
+        row = conn.execute(
+            text(f"SELECT 1 FROM {bronze_schema}.cell_inventory_raw LIMIT 1")
+        ).fetchone()
+    return row is not None
 
 
 def record_missing_files(
