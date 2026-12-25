@@ -12,3 +12,7 @@ dbt/dbt_packages/
 COMMANDS.md
 project_struc.txt
 .agents/
+data_drill/
+scripts/
+.pytest_cache/
+STATUS.md
